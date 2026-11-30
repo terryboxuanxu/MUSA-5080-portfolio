@@ -1,0 +1,79 @@
+---
+title: "Week 12: Space-Time Prediction with Indego"
+description: "Forecasting station-hour bike trips using time, location, and simple baselines."
+date: 2026-11-20
+---
+
+## What We Did
+
+We forecast Indego trips by station and hour to help decide where rebalancing trucks should deliver bikes. We trained on earlier 2025 observations and tested on later March observations. The unit of analysis was a station-hour, including hours when no trips started.
+
+## Key Concepts
+
+| Concept | Meaning |
+|---|---|
+| Station-hour panel | One row for each station and hour, including zeros |
+| Temporal lag | A station's trip count at an earlier time |
+| Temporal split | Train on past observations and test on later ones |
+| Station fixed effects | Allow each known station its own baseline level |
+| MAE and RMSE | Measures of forecast error; RMSE weights larger errors more heavily |
+
+## Building the Panel and Lags
+
+The trip records include only station-hours with trips. Completing the panel creates 570,240 rows for 264 stations and 2,160 hours, about 78.5% of them zero. Keeping those zeros matters for both quiet hours and lag calculations. If a station has trips at 7 AM and 10 AM but none in between, the previous recorded row at 10 AM is three hours old, not one.
+
+At 6 AM, when predicting the 8–9 AM hour, the 5–6 AM count is available as `lag3`. Yesterday's same hour and last week's same hour are available as `lag24` and `lag168`. The 7–8 AM count, `lag1`, has not happened yet.
+
+The lab trained from January 8 through March 4 and tested from March 5 through March 31. It kept 257 stations observed in both periods. Seven stations with trips only in the test period need separate consideration.
+
+## Models and Baselines
+
+OLS produced negative predictions for some station-hours. Poisson regression predicts a nonnegative expected count. In the time-only model, the estimated 5 PM rate was about 8.8 times the midnight rate, holding the day of week fixed. Monday was the reference day.
+
+A Poisson model uses a log link, so very large raw lag counts can translate into extreme predictions. In the lab, applying `log1p()` to lags reduced RMSE from about 1.80 to 0.91 compared with raw lags. This transformation is a modeling choice to evaluate, rather than a rule that every count predictor must follow.
+
+| Forecast | MAE | RMSE |
+|---|---:|---:|
+| Zero for every station-hour | 0.487 | 1.160 |
+| Same hour last week | 0.509 | 1.047 |
+| Station, weekday, and hour lookup | 0.434 | 0.860 |
+| Station fixed effects model | 0.455 | 0.853 |
+
+The lookup table uses training-period averages. It had the lowest MAE, while fixed effects had the lowest RMSE by a small margin. Zero can have a low MAE when quiet hours are common, but it provides little guidance for sending trucks to busy stations.
+
+Fixed effects performed better than distance to City Hall in the lab, but a model with a separate effect for each station cannot directly estimate an effect for a new station absent from training.
+
+## Weather and Forecast Errors
+
+The fixed-effects model underestimated total trips on 25 of 27 test days. In my lab results, adding temperature and rain reduced that to 10 of 27 days. The weather model's RMSE was 0.861 and MAE was 0.487, so it did not beat the lookup table on either measure.
+
+The lab used observed hourly weather. For a forecast made at 6 AM, later actual temperatures would not yet be known. Historical weather forecasts would be needed to evaluate performance under the real decision timeline. Weather timestamps also need to be aligned with local trip times, and multiple weather observations per hour need to be combined before joining.
+
+## Proving R Works
+
+This small example shows why a missing hour needs a zero before calculating the previous hour's count.
+
+```{r}
+library(tidyverse)
+hours <- tibble(
+  hour = 7:10,
+  trips = c(2, 0, 0, 1)
+)
+
+hours %>%
+  mutate(previous_hour_trips = lag(trips))
+```
+
+At 10 AM the lag is zero, matching the empty 9 AM hour.
+
+## Reflection
+
+The model's average error matters because a low prediction at a busy station could mean a rider arrives to find no bike. RMSE gives more weight to large misses, which is relevant to that decision. I would still inspect errors by station and time, since an overall score can hide differences in service.
+
+Recorded trips are also constrained by bike availability. An empty station records no departures even if people wanted bikes, so a forecast based only on trips may underestimate unmet demand.
+
+## Questions I Still Have
+
+- How would historical weather forecasts change the weather model's test performance?
+- How can Indego measure unmet demand when a station has no bikes?
+- Which approach predicts best for stations that were not present in training?
